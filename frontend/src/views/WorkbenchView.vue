@@ -6,6 +6,15 @@
         <p class="page-desc">{{ meta.desc }}</p>
       </div>
       <div class="page-actions">
+        <button
+          v-if="meta.key === 'pipeline'"
+          class="btn primary review-entry-btn"
+          data-testid="pipeline-review-entry"
+          type="button"
+          @click="openPicker()"
+        >
+          打开流水线核验
+        </button>
         <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
           登记{{ meta.entity }}
         </button>
@@ -24,6 +33,17 @@
       </div>
     </header>
 
+    <!-- 流水线核验接续工作台：选定运行编号后才动态加载该复查功能 -->
+    <component
+      :is="ReviewPanel"
+      v-if="reviewRun"
+      :key="reviewRun"
+      :run-no="reviewRun"
+      @close="closeReview"
+      @switch="openPicker(reviewRun)"
+    />
+
+    <template v-if="!reviewRun">
     <details class="cross-module-panel" v-if="crossModuleData.length">
       <summary>跨模块关联数据</summary>
       <ul class="cross-list">
@@ -78,6 +98,26 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="meta.key === 'pipeline' && row['运行编号']"
+              class="link review-row-link"
+              type="button"
+              :data-testid="`pipeline-row-review-${row.id}`"
+              :data-run-no="String(row['运行编号'])"
+              @click="openPicker(String(row['运行编号']))"
+            >
+              核验该运行
+            </button>
+            <button
+              v-if="meta.key === 'deploy' && deployRunNo(row)"
+              class="link review-row-link"
+              type="button"
+              :data-testid="`deploy-continue-${row.id}`"
+              :data-run-no="deployRunNo(row)"
+              @click="openReview(deployRunNo(row))"
+            >
+              继续查阅
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -87,6 +127,39 @@
         </tr>
       </tbody>
     </table></div>
+    </template>
+
+    <!-- 流水线运行编号选择入口：选定编号后才加载复查功能 -->
+    <div v-if="showPicker" class="modal-backdrop" data-testid="review-picker">
+      <form class="modal review-picker-modal" data-testid="review-picker-form" @submit.prevent="confirmPicker">
+        <h3>打开流水线核验</h3>
+        <p class="picker-desc">
+          先选定本轮要复查的流水线运行编号；确认后浏览器才加载该运行对应的复查功能。
+          已受理的运行会显示当前办理阶段，可继续原来那次受理。
+        </p>
+        <label class="create-field">
+          <span>运行编号</span>
+          <select v-model="pickerRunNo" class="picker-select" data-testid="review-run-select">
+            <option value="" disabled>请选择运行编号</option>
+            <option
+              v-for="option in runOptions"
+              :key="option.id"
+              :value="option.runNo"
+              :data-testid="`review-run-option-${option.id}`"
+            >
+              {{ option.runNo }}（{{ option.status }}<template v-if="option.phase"> · {{ option.phase }}</template><template v-else-if="option.hasDeployResult"> · 已有验证结果</template>）
+            </option>
+          </select>
+        </label>
+        <div v-if="pickerHint" class="picker-hint" data-testid="review-picker-hint">{{ pickerHint }}</div>
+        <div class="page-actions">
+          <button class="btn" type="button" data-testid="review-run-cancel" @click="showPicker = false">取消</button>
+          <button class="btn primary" type="submit" data-testid="review-run-confirm" :disabled="!pickerRunNo">
+            进入本轮核验
+          </button>
+        </div>
+      </form>
+    </div>
 
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
@@ -112,7 +185,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, h, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import {
   createEntry,
@@ -124,10 +198,13 @@ import {
   batchConfirm,
   batchRollback,
 } from '@/api/local-service'
+import { listPipelineRunOptions, runNoForDeployRow, type PipelineRunOption } from '@/api/pipeline-review-service'
 import { listRows } from '@/data/local-store'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
+const route = useRoute()
+const router = useRouter()
 const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
@@ -137,6 +214,104 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+
+// ===== 流水线核验接续：选定运行编号后才动态加载复查工作台组件 =====
+const showPicker = ref(false)
+const pickerRunNo = ref('')
+const runOptions = ref<PipelineRunOption[]>([])
+const reviewRun = ref('')
+
+// 异步组件：loader 只在首次渲染（即用户选定运行编号、打开核验）时执行，
+// 因此 PipelineReviewPanel 会被拆成独立 chunk，未选运行前浏览器不加载复查功能。
+const ReviewPanel = defineAsyncComponent({
+  loader: () => import('@/views/PipelineReviewPanel.vue'),
+  delay: 0,
+  timeout: 30000,
+  loadingComponent: {
+    name: 'PipelineReviewLoading',
+    render() {
+      return h(
+        'div',
+        {
+          class: 'review-loading-card',
+          'data-testid': 'review-loading',
+          style: 'border:1px dashed #cfdbd5;border-radius:12px;background:#fff;padding:48px 16px;text-align:center;color:#50665e;font-size:14px;margin:14px 0 24px;',
+        },
+        '正在加载本轮流水线复查功能…',
+      )
+    },
+  },
+  errorComponent: {
+    name: 'PipelineReviewLoadError',
+    render() {
+      return h(
+        'div',
+        {
+          class: 'review-loading-card error-text',
+          'data-testid': 'review-load-error',
+          style: 'border:1px dashed #fca5a5;border-radius:12px;background:#fff;padding:48px 16px;text-align:center;color:#b42318;font-size:14px;margin:14px 0 24px;',
+        },
+        '流水线复查功能加载失败，请重试打开核验。',
+      )
+    },
+  },
+})
+
+const pickerHint = computed(() => {
+  const option = runOptions.value.find((item) => item.runNo === pickerRunNo.value)
+  if (!option) return ''
+  if (option.phase) return `该运行当前阶段：${option.phase}。进入后将续办同一次受理，已完成项目保留。`
+  if (option.hasDeployResult) return '该运行已有部署验证结果，进入后可继续查阅与接续复查。'
+  return '该运行尚无核验受理记录，进入后可受理本轮核验。'
+})
+
+function deployRunNo(row: EntryRow): string {
+  return runNoForDeployRow(row)
+}
+
+function openPicker(preselect = '') {
+  runOptions.value = listPipelineRunOptions()
+  pickerRunNo.value = preselect
+  errorMessage.value = ''
+  showPicker.value = true
+}
+
+async function openReview(runNo: string) {
+  const target = runNo.trim()
+  if (!target) return
+  reviewRun.value = target
+  if (route.query.review !== target) {
+    await router.replace({ query: { ...route.query, review: target } })
+  }
+}
+
+async function confirmPicker() {
+  if (!pickerRunNo.value) {
+    errorMessage.value = '请先选择流水线运行编号'
+    return
+  }
+  showPicker.value = false
+  await openReview(pickerRunNo.value)
+}
+
+function closeReview() {
+  reviewRun.value = ''
+  void router.replace({ query: { ...route.query, review: undefined } })
+  // 核验过程可能经服务层更新了当前模块记录（如部署结论退回后重新出具），返回列表时刷新。
+  void reload()
+}
+
+// 侧边导航等外部跳转清掉 review 查询时，同步收起复查工作台。
+watch(
+  () => route.query.review,
+  (value) => {
+    if (typeof value === 'string' && value) {
+      if (value !== reviewRun.value) void openReview(value)
+    } else if (reviewRun.value) {
+      reviewRun.value = ''
+    }
+  },
+)
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -276,5 +451,59 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+onMounted(() => {
+  const reviewQuery = route.query.review
+  if (typeof reviewQuery === 'string' && reviewQuery) {
+    void openReview(reviewQuery)
+  }
+  void reload()
+})
 </script>
+
+<style scoped>
+.review-entry-btn {
+  box-shadow: 0 2px 8px rgb(23 88 73 / 22%);
+}
+.review-row-link {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.review-loading-card {
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: #fff;
+  padding: 48px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+  margin: 14px 0 24px;
+}
+.review-picker-modal {
+  width: min(560px, 100%);
+}
+.picker-desc {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.picker-select {
+  width: 100%;
+  font: inherit;
+  border: 1px solid #9eafa4;
+  border-radius: 6px;
+  padding: 9px 10px;
+  background: #fff;
+  color: #192e27;
+}
+.picker-hint {
+  margin: 4px 0 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #e6ede7;
+  border-left: 4px solid #4d7a5f;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #344e40;
+}
+</style>

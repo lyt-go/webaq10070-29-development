@@ -61,6 +61,24 @@ npm run build
 | 密钥扫描 | `secrets` | 密钥扫描 | 扫描对象、命中规则、处理方式 |
 | 部署验证 | `deploy` | 部署验证 | 部署环境、验证脚本、通过标记 |
 
+## 流水线核验接续（流水线记录 → 部署验证）
+
+流水线记录与部署验证不再是两套互不相干的登记：
+
+- 在「流水线记录」页点击 **打开流水线核验**，弹出运行编号选择器；选定运行编号并确认后，
+  浏览器才动态加载 `src/views/PipelineReviewPanel.vue` 复查工作台（独立 chunk，未选运行不加载）。
+- 「部署验证」列表中，凡 `关联运行编号` 能对应到流水线运行（种子数据已为 DEPL-0001~0004
+  关联 `#1201`~`#1204`）的记录，行内都有 **继续查阅** 入口，直接打开同一运行的核验工作台。
+- 受理以运行编号为唯一续办键，会话保存在浏览器 `localStorage` 的
+  `build-trace-desk:pipeline-reviews` 键（结构见 `src/data/review-store.ts` 与
+  `src/domain/pipeline-review.ts`）：
+  - 受理后逐项办理复查项目；发布更新造成后续资源迟到/暂时不可用时，资源依赖项置为阻塞，
+    已完成项目保留，资源恢复后继续原来那次被受理的运行；
+  - 资源恢复前若部署结论被「撤回记录」退回，重新打开会实时对账为「结论已退回」状态，
+    同时提示资源状态，先前完成的复查项目不丢失，可重新出具结论；
+  - 出具/重新出具结论按 `关联运行编号` upsert 同一条部署验证记录：资源失败重开不算另一次
+    独立发布，只有改选不同运行编号才会建立新的核验会话与对应的部署记录。
+
 ## 约定
 
 - 所有模块共享 `frontend/src/views/WorkbenchView.vue|tsx`，读写统一走
@@ -69,4 +87,7 @@ npm run build
   `frontend/src/data/seed.ts`。
 - 状态流转由 `local-service.ts` 统一落盘，模块级字段校验和动作规则在
   `frontend/src/domain/<模块>.ts`，共享页面不写业务判断。
-- 想回到初始数据：清掉浏览器里 `build-trace-desk:entries` 这一项，或调用 `resetModule(模块)`。
+- 流水线核验的会话状态机在 `frontend/src/domain/pipeline-review.ts`，编排与部署记录
+  upsert 在 `frontend/src/api/pipeline-review-service.ts`。
+- 想回到初始数据：清掉浏览器里 `build-trace-desk:entries` 与
+  `build-trace-desk:pipeline-reviews` 这两项，或调用 `resetModule(模块)`。

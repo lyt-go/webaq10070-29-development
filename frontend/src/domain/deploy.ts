@@ -4,13 +4,14 @@ export const MODULE = 'deploy'
 export const ENTITY = '部署验证'
 export const NAME = '部署验证'
 export const OPERATION_TERM = "确认部署"
-export const FIELDS = ["部署环境", "验证脚本", "通过标记", "稿件标识", "经手编辑", "登记日期", "备注"]
+export const RUN_LINK_FIELD = "关联运行编号"
+export const FIELDS = ["部署环境", "验证脚本", "通过标记", RUN_LINK_FIELD, "稿件标识", "经手编辑", "登记日期", "备注"]
 export const REQUIRED_FIELDS = ["部署环境", "验证脚本", "通过标记"]
 export const STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]
 export const ACTION_RULES: Record<string, string> = {"确认部署": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}
 
-const VALID_ENVS = ['开发环境', '测试环境', '预发环境', '生产环境', '全环境']
-const VALID_MARKS = ['通过', '未通过', '跳过', '警告']
+export const VALID_ENVS = ['开发环境', '测试环境', '预发环境', '生产环境', '全环境']
+export const VALID_MARKS = ['通过', '未通过', '跳过', '警告']
 const SCRIPT_RE = /\.(sh|py|js|ts)$/
 
 export function validate(values: Record<string, string>): string[] {
